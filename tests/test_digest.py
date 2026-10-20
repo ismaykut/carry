@@ -109,6 +109,17 @@ class DigestTest(unittest.TestCase):
         with self.assertRaisesRegex(CarryError, 'fix_needs_text'):
             digest.decide(self.ws, self.sid, self.rel, items['The build takes 32 seconds.']['id'], 'fix', '  ')
 
+    def test_a_fixed_item_drops_its_short_line(self):
+        # The short line said what the old sentence said: Home shows the owner's own words instead.
+        (self.root / self.rel).write_text(DIGEST.replace('  > ship the pilot on 15 October *(exchange 1, owner, 2026-09-27)*',
+                                                         '  » Pilot on 15 October\n  > ship the pilot on 15 October *(exchange 1, owner, 2026-09-27)*'), encoding='utf-8')
+        items = self.ids()
+        self.assertEqual(items['The pilot ships on 15 October.']['topic'], 'Pilot on 15 October')
+        digest.decide(self.ws, self.sid, self.rel, items['The pilot ships on 15 October.']['id'], 'fix', 'The pilot ships on 22 October.')
+        fixed = self.ids()['The pilot ships on 22 October.']
+        self.assertEqual((fixed['topic'], fixed['decision'], fixed['quote']), ('', 'fixed', 'ship the pilot on 15 October'))
+        self.assertEqual(self.ids()['Invite two colleagues to the repository.']['line'], items['Invite two colleagues to the repository.']['line'] - 1)
+
     def test_folded_items_need_no_decision_and_the_last_decision_ends_the_review(self):
         items = self.ids()
         with self.assertRaisesRegex(CarryError, 'item_not_actionable'):

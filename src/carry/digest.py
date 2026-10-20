@@ -303,6 +303,10 @@ def decide(ws, source_id, relative, item, action, text=None, today=None):
     if action == 'fix':
         line = line.replace(f":** {found['statement']}", f":** {statement}", 1)
     lines[found['line']] = f'{line} <!-- carry: {decision} {today} -->'
+    if action == 'fix':
+        # The short line said what the old sentence said: Home shows the owner's own words instead.
+        start, end = _block(lines, found['line'])
+        lines[start + 1:end] = [l for l in lines[start + 1:end] if not TOPIC.match(l)]
     logged = None
     if decision != 'skipped':
         said = statement or found['statement']
