@@ -255,6 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
     @Published var settingsTab = "General"
     @Published var connectionFormOpen = false
+    @Published var githubFormOpen = false
     @Published var settings: [String: Any] = [:]
     @Published var vault: [String: Any] = [:]
     @Published var files: [[String: Any]] = [] { didSet { parseFiles() } }
@@ -319,6 +320,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
     func signIn(step: Int = 0) { loginStep = step; showLogin = true }
+    /// Sign-in and Trello come with the team notes: this opens the GitHub form that connects them.
+    func connectTeamNotes() { showLogin = false; page = "Settings"; settingsTab = "Sources"; githubFormOpen = true }
     /// The one-click Trello connection: Carry opens Trello's page in the browser and waits for the
     /// person's permission to come back to this Mac. Shown by TrelloConnect, polled by `tick`.
     @Published var trelloLogin: [String: Any] = [:]
@@ -1883,9 +1886,13 @@ struct WorkList: View {
     var owned: [[String: Any]] { model.work["owned"] as? [[String: Any]] ?? [] }
     var decisions: [[String: Any]] { model.work["decisions"] as? [[String: Any]] ?? [] }
     var trello: [String: Any] { model.work["trello"] as? [String: Any] ?? [:] }
+    @AppStorage("hideTeamHint") private var hideTeamHint = false
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if !model.signedIn && model.teamConnected {
+            if !model.profile.isEmpty && !model.teamConnected && !hideTeamHint {
+                TeamNotesHint(model: model) { hideTeamHint = true }
+                    .padding(12).background(Color.accentColor.opacity(0.07)).clipShape(RoundedRectangle(cornerRadius: 10))
+            } else if !model.signedIn && model.teamConnected {
                 HStack(spacing: 12) {
                     Image(systemName: "person.crop.circle").font(.title2).foregroundStyle(Color.accentColor)
                     Text(T("Sign in with your company mail to see your Trello cards and the team notes waiting for you here.",
@@ -2150,7 +2157,8 @@ struct WholeRowDisclosure: DisclosureGroupStyle {
 
 /// Trello in one click, the same in the sign-in sheet and in Settings › Trello: the browser opens
 /// Trello's page, the person allows Carry, and Carry keeps the permission on its own. Nobody types a
-/// key or a token; without the team's key in the team notes there is only an explanation.
+/// key or a token; without the team notes it points to connecting them, without the team's key in
+/// them there is only an explanation.
 struct TrelloConnect: View {
     @ObservedObject var model: Model
     var body: some View {
@@ -2163,6 +2171,8 @@ struct TrelloConnect: View {
                     Spacer()
                     Button(T("Disconnect", "Bağlantıyı kes")) { model.run("trello_disconnect") { model.profileChanged($0) } }
                 }
+            } else if !model.teamConnected {
+                TeamNotesHint(model: model)
             } else if !model.trelloKeyKnown {
                 // The key reaches this Mac with the team notes: syncing them is the one thing to do here.
                 let team = model.sources.first { str($0, "scope", "") == "team" && $0["github"] is [String: Any] }
@@ -2203,6 +2213,23 @@ struct TrelloConnect: View {
                     Button(state == "failed" ? T("Try again", "Yeniden dene") : T("Connect to Trello", "Trello'ya bağlan")) { model.connectTrello() }.buttonStyle(.borderedProminent)
                 }
             }
+        }
+    }
+}
+
+/// Without a team source nothing else says so: the sign-in and Trello buttons just never appear.
+/// The key Trello needs is in the team notes (`.carry/team.json`).
+struct TeamNotesHint: View {
+    @ObservedObject var model: Model
+    var hide: (() -> Void)? = nil
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "person.2").font(.title2).foregroundStyle(Color.accentColor)
+            Text(T("Your Trello cards and the team notes come with your team's knowledge base: connect it first.",
+                   "Trello kartlarınız ve ekip notları için önce ekibin bilgi bankasını bağlayın.")).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button(T("Connect the team notes", "Ekip notlarını bağla")) { model.connectTeamNotes() }.buttonStyle(.borderedProminent)
+            if let hide { Button(T("Hide", "Gizle"), action: hide).buttonStyle(.link) }
         }
     }
 }
@@ -3047,7 +3074,7 @@ struct Sources: View {
                 }.buttonStyle(.borderedProminent)
                 Button(T("Create a new notes folder…", "Yeni not klasörü oluştur…")) { model.onboardingStep = 1; model.onboarding = true }
                 }
-                DisclosureGroup(T("Advanced sources: GitHub, custom settings", "Gelişmiş kaynaklar: GitHub, özel ayarlar")) {
+                DisclosureGroup(T("Advanced sources: GitHub, custom settings", "Gelişmiş kaynaklar: GitHub, özel ayarlar"), isExpanded: $model.githubFormOpen) {
                     VStack(alignment: .leading, spacing: 16) {
                         GitHubSourceForm(model: model)
                         GroupBox(T("Add a folder with custom settings", "Özel ayarlarla klasör ekle")) {
@@ -5392,14 +5419,6 @@ struct ProfileButton: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(str(model.me, "name")).font(.headline)
                     Text(str(model.me, "email")).font(.callout).foregroundStyle(.secondary)
-                }
-                Divider()
-                Label(model.trelloConnected ? T("Trello connected", "Trello bağlı") : T("Trello not connected", "Trello bağlı değil"),
-                      systemImage: model.trelloConnected ? "checkmark.circle.fill" : "circle").foregroundStyle(model.trelloConnected ? .green : .secondary)
-                if model.trelloConnected {
-                    item(T("Disconnect Trello", "Trello bağlantısını kes"), "xmark.circle") { model.run("trello_disconnect") { model.profileChanged($0) } }
-                } else {
-                    item(T("Connect Trello", "Trello'yu bağla"), "link") { model.signIn(step: 1) }
                 }
                 Divider()
                 item(T("Edit profile", "Profili düzenle"), "pencil") { model.signIn() }
