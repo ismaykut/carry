@@ -52,7 +52,7 @@ TYPES = ('decision', 'fact', 'preference', 'open_item')
 WRITE_TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')
 
 SYSTEM = """You extract what deserves to become a note in the owner's personal knowledge vault from a chat between the owner and an AI assistant. Notes are in {language}.
-Return ONLY JSON: {{"items": [{{"type": "decision|fact|preference|open_item", "statement": "<one self-contained sentence in {language}>", "exchange": <i>, "quote": "<verbatim 5-30 words copied exactly from that exchange>", "keywords": ["<3-6 short search terms, in {language} and in English>"]}}]}}
+Return ONLY JSON: {{"items": [{{"type": "decision|fact|preference|open_item", "statement": "<one self-contained sentence in {language}>", "topic": "<the same in a short sentence of at most 10 words, in {language}>", "exchange": <i>, "quote": "<verbatim 5-30 words copied exactly from that exchange>", "keywords": ["<3-6 short search terms, in {language} and in English>"]}}]}}
 Include: decisions the owner made or approved; durable facts about the owner, devices, projects, people, systems, or measured results and configurations that later work depends on; stated preferences or working rules; open items still pending at the end.
 Exclude: transient chatter, the assistant's intermediate reasoning, anything superseded later in the same chat (keep the final state), generic knowledge, duplicates. Never state anything that is not supported by the quote. If nothing is durable, return {{"items": []}}."""
 
@@ -427,7 +427,8 @@ def provenance(items, exchanges):
         seen.add(digest)
         keywords = [k.strip() for k in (it.get('keywords') or []) if isinstance(k, str) and k.strip()][:6]
         kept.append(dict(type=it['type'], statement=it['statement'].strip(), quote=it['quote'].strip(),
-                         speaker=where[0], exchange=where[1], hash=digest, keywords=keywords))
+                         speaker=where[0], exchange=where[1], hash=digest, keywords=keywords,
+                         topic=' '.join(str(it.get('topic') or '').split())[:120]))
     return kept, dropped
 
 
@@ -615,7 +616,8 @@ def write_outputs(root, client, thread_id, exchanges, groups, meta, language, to
         said = f', {it["at"]}' if it.get('at') else ''
         line = f'- **{tag}:** {it["statement"]}{where}\n  > {it["quote"]} *(exchange {it["exchange"]}, {it["speaker"]}{said})*'
         line += f'\n  ≠ {it["match_text"]}' if it.get('match_text') else ''
-        return line + (f'\n  ∵ {it["why"]}' if it.get('why') else '')
+        line += f'\n  ∵ {it["why"]}' if it.get('why') else ''
+        return line + (f'\n  » {it["topic"]}' if it.get('topic') else '')
     for key in ('new', 'conflict', 'review'):
         if groups.get(key):
             lines += [f'## {L[key]}', ''] + [item_line(it) for it in groups[key]] + ['']

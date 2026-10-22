@@ -134,7 +134,7 @@ class MeetTest(unittest.TestCase):
                  quote='Kayıtlar cihazda yazıya dökülecek'),
             dict(type='decision', statement='Ses diske yazılmaz.', line=2, quote='ses diske yazılmayacak, buna karar verdik'),
             dict(type='open_item', statement='Ayşe cuma gününe kadar dosya yerini onaylar.', line=3,
-                 quote='Ayşe cuma gününe kadar dosya yerini onaylayacak'),
+                 quote='Ayşe cuma gününe kadar dosya yerini onaylayacak', topic=' Dosya yeri  onayı bekliyor '),
             dict(type='fact', statement='Ses buluta gider.', line=2, quote='ses buluta gönderilecek'),
         ])
         with patch.object(harvest, 'ask_agent', side_effect=ask):
@@ -154,6 +154,7 @@ class MeetTest(unittest.TestCase):
         found = digest.items(self.ws, self.sid, report['digest'])
         self.assertEqual([(it['kind'], it['unit'], it['exchange'], it['speaker']) for it in found['items']],
                          [('karar', 'segment', 2, 'Karşı taraf'), ('açık iş', 'segment', 3, 'Ben')])
+        self.assertEqual([it['topic'] for it in found['items']], ['', 'Dosya yeri onayı bekliyor'])  # Home's short line
         files = {f['path']: f for f in vaultview.browse(self.ws, self.sid)['files']}
         self.assertTrue(files[report['digest']]['review'])
         self.assertFalse(files[report['digest']]['approvable'])  # never approved wholesale

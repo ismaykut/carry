@@ -9,12 +9,16 @@ Three sources, one row per piece of work, the sources as badges:
 - Chats and meetings: open items the owner accepted in Review. An item not yet decided waits in
   Review, not here; a rejected one is gone, one passed as unsure is only in the daily log; a
   decision goes to the daily log and the decisions list.
+  The row is named by the item's short line when the summary wrote one; the full sentence stays
+  with it (`detail`).
 An item stays until the person marks it done. Done is kept in the state (work-done.json), never in
 the notes, and the state pack a new chat starts from leaves done items out too.
 
 A note or chat item that links a card (trello.com/c/<code>), or names its number ("kart #213")
 when only one of the person's cards has it, becomes a badge on that card's row. Nothing else is
 merged. Rows with a due date come first, nearest at the top; the rest by their latest activity.
+A card's `when` places it on Home by its due day on this Mac's clock: late, today, week (the next
+seven days) or later; work without a due day has none.
 """
 import datetime
 import json
@@ -30,6 +34,7 @@ CARD_NUMBER = re.compile(r'\b(?:kart|card)\s*#(\d+)\b', re.I)
 OPEN_KINDS = ('open item', 'açık iş')
 DECISION_KINDS = ('decision', 'karar')
 DECISION_DAYS = 14
+WEEK_DAYS = 7
 INBOX_DIR = '+'
 _recaps = {}  # path: ((mtime, size), parsed) of the inbox recaps read so far
 
@@ -122,7 +127,8 @@ def _from_digests(workspace, today):
             seen.add(it['statement'].lower())
             day = it['said'] or it['date'] or parsed['created']
             if it['kind'].lower() in OPEN_KINDS and (rel, it['id']) not in done:
-                opens.append(dict(id=f'chat:{rel}:{it["id"]}', title=it['statement'], due=None, touched=day,
+                opens.append(dict(id=f'chat:{rel}:{it["id"]}', title=it['topic'] or it['statement'], detail=it['statement'],
+                                  due=None, when=None, touched=day,
                                   open=dict(kind='note', source_id=sid, path=rel),
                                   badges=[dict(kind=parsed['kind'], day=day, source_id=sid, path=rel)],
                                   done=[dict(digest=rel, item=it['id'])]))
@@ -174,7 +180,7 @@ def _from_team(workspace, name):
                 text = path.read_text(encoding='utf-8', errors='ignore')
             except OSError:
                 text = ''
-            rows.append(dict(id=f'okb:{source.source_id}:{rel}', title=title, due=None, touched=touched,
+            rows.append(dict(id=f'okb:{source.source_id}:{rel}', title=title, due=None, when=None, touched=touched,
                              open=dict(kind='note', source_id=source.source_id, path=rel),
                              badges=[dict(kind='okb', state='handed' if handed else 'review', source_id=source.source_id, path=rel)],
                              done=[], text=text))
@@ -184,8 +190,21 @@ def _from_team(workspace, name):
     return rows, owned
 
 
-def _card_rows(cards):
-    return [dict(id='trello:' + c.get('url', ''), title=c.get('name', ''), due=c.get('due'), touched=c.get('touched') or '',
+def _when(due, today):
+    try:
+        day = datetime.datetime.fromisoformat(due).astimezone().date()
+    except (TypeError, ValueError):
+        return None
+    if day < today:
+        return 'late'
+    if day == today:
+        return 'today'
+    return 'week' if (day - today).days <= WEEK_DAYS else 'later'
+
+
+def _card_rows(cards, today):
+    return [dict(id='trello:' + c.get('url', ''), title=c.get('name', ''), due=c.get('due'), when=_when(c.get('due'), today),
+                 touched=c.get('touched') or '',
                  open=dict(kind='url', url=c.get('url', '')),
                  badges=[dict(kind='trello', board=c.get('board', ''), list=c.get('list', ''), url=c.get('url', ''))],
                  done=[], code=(CARD_LINK.search(c.get('url', '')) or [None, None])[1], number=c.get('number'))
@@ -212,7 +231,7 @@ def _merge(cards, others):
             by_number.setdefault(c['number'], []).append(c)
     rows = []
     for row in others:
-        card = _card_for(row['title'] + '\n' + row.get('text', ''), by_code, by_number)
+        card = _card_for('\n'.join((row['title'], row.get('detail', ''), row.get('text', ''))), by_code, by_number)
         if card is None:
             rows.append(row)
         else:
@@ -227,7 +246,7 @@ def build(workspace, today=None):
     board = trello.view(workspace.state_dir)
     opens, decisions = _from_digests(workspace, today)
     team_rows, owned = _from_team(workspace, signed['name']) if signed else ([], [])
-    rows = _merge(_card_rows(board.get('cards') or []), team_rows + opens)
+    rows = _merge(_card_rows(board.get('cards') or [], today), team_rows + opens)
     # Dated work first, the nearest at the top; then the latest activity.
     rows.sort(key=lambda r: moment(r['touched']), reverse=True)
     rows.sort(key=lambda r: (r['due'] is None, r['due'] or ''))

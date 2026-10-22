@@ -90,7 +90,7 @@ LABELS = {
 }
 
 SYSTEM = """You take notes from part of a meeting transcript. It was recorded and transcribed automatically on the owner's Mac, so expect recognition errors and missing punctuation. Lines are numbered; "{me}" is the owner's microphone, "{others}" is everyone else (the call's audio). Notes are in {language}.
-Return ONLY JSON: {{"items": [{{"type": "summary|decision|open_item|fact", "statement": "<one self-contained sentence in {language}>", "line": <n>, "quote": "<verbatim 4-25 words copied exactly from that line>", "keywords": ["<3-6 short search terms, in {language} and in English>"]}}]}}
+Return ONLY JSON: {{"items": [{{"type": "summary|decision|open_item|fact", "statement": "<one self-contained sentence in {language}>", "topic": "<the same in a short sentence of at most 10 words, in {language}>", "line": <n>, "quote": "<verbatim 4-25 words copied exactly from that line>", "keywords": ["<3-6 short search terms, in {language} and in English>"]}}]}}
 - summary: the 2-6 main points of this part, in the order they came up.
 - decision: what the meeting decided or agreed.
 - open_item: work still to do, with who and by when if it was said.
@@ -329,7 +329,8 @@ def check(items, lines, kinds):
         seen.add(digest)
         keywords = [k.strip() for k in (it.get('keywords') or []) if isinstance(k, str) and k.strip()][:6]
         kept.append(dict(type=kind, statement=statement, quote=said or ' '.join(str(it['quote']).split()), line=hit['n'],
-                         speaker=hit['speaker'], clock=hit['at'], keywords=keywords))
+                         speaker=hit['speaker'], clock=hit['at'], keywords=keywords,
+                         topic=' '.join(str(it.get('topic') or '').split())[:120]))
     return kept, dropped
 
 
@@ -450,7 +451,8 @@ def write_digest(root, rel, title, groups, meta, language, day):
         where = f" ↔ [[{Path(it['match']).stem}]]" if it.get('match') else ''
         line = f"- **{H[it['type']]}:** {it['statement']}{where}\n{_quote(it, L, day)}"
         line += f"\n  ≠ {it['match_text']}" if it.get('match_text') else ''
-        return line + (f"\n  ∵ {it['why']}" if it.get('why') else '')
+        line += f"\n  ∵ {it['why']}" if it.get('why') else ''
+        return line + (f"\n  » {it['topic']}" if it.get('topic') else '')
     for key in ('new', 'conflict'):
         if groups.get(key):
             lines += [f'## {H[key]}', ''] + [item_line(it) for it in groups[key]] + ['']

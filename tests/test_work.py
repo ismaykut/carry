@@ -26,9 +26,9 @@ def recap(day, items, name='claude 0a1b2c3d'):
              'session: {"extractor": "claude:sonnet", "trigger": "end"}',
              'sources:', f'  - {{"resource": "/sources/carry/session/{day} — {name}.md", "title": "{day} — {name}"}}',
              '---', '', '# Session recap', '', '## New', '']
-    for tag, text, decision in items:
+    for tag, text, decision, *short in items:
         mark = f' <!-- carry: {decision} {day} -->' if decision else ''
-        lines += [f'- **{tag}:** {text}{mark}', f'  > {text[:20]} *(exchange 1, owner, {day})*']
+        lines += [f'- **{tag}:** {text}{mark}', f'  > {text[:20]} *(exchange 1, owner, {day})*'] + [f'  » {s}' for s in short]
     return '\n'.join(lines) + '\n'
 
 
@@ -67,9 +67,9 @@ class WorkTest(WorkspaceCase):
         path.write_text(recap(day, items, name), encoding='utf-8')
         return f'+/{path.name}'
 
-    def build(self, cards=CARDS):
+    def build(self, cards=CARDS, today=None):
         with patch.object(work.trello, 'view', return_value=dict(connected=True, cards=cards)):
-            return work.build(self.workspace)
+            return work.build(self.workspace, today=today)
 
     def titles(self, result):
         return [row['title'] for row in result['items']]
@@ -137,6 +137,23 @@ class WorkTest(WorkspaceCase):
         self.assertNotIn('Kart #213 için marka maili gidecek', [r['title'] for r in rows])
         # #90 is on two boards: no guess, the chat item keeps its own row.
         self.assertIn('Card #90 belirsiz', [r['title'] for r in rows])
+
+    def test_the_short_line_names_the_row_and_the_sentence_stays_with_it(self):
+        self.digest('2026-10-19', [('open item', 'Kart #213 için marka maili cuma gününe kadar gidecek', 'accepted', 'Marka maili gidecek'),
+                                   ('open item', 'Kısa satırı olmayan iş', 'accepted')])
+        card = next(r for r in self.build()['items'] if r['title'] == 'Rapor teslimi')
+        self.assertIn('chat', [b['kind'] for b in card['badges']])  # the sentence still finds its card
+        rows = {r['title']: r for r in self.build(cards=[])['items']}
+        self.assertEqual(rows['Marka maili gidecek']['detail'], 'Kart #213 için marka maili cuma gününe kadar gidecek')
+        self.assertEqual(rows['Kısa satırı olmayan iş']['detail'], 'Kısa satırı olmayan iş')
+
+    def test_cards_are_grouped_by_their_due_day(self):
+        days = dict(late='2026-10-19', today='2026-10-20', week='2026-10-27', later='2026-10-28')
+        cards = [dict(CARDS[0], name=k, url=f'https://trello.com/c/{k}', due=f'{d}T12:00:00.000Z') for k, d in days.items()]
+        result = self.build(cards=cards + [CARDS[1]], today=datetime.date(2026, 10, 20))
+        self.assertEqual({r['title']: r['when'] for r in result['items'] if r['badges'][0]['kind'] == 'trello'},
+                         dict(late='late', today='today', week='week', later='later', Fikir=None))
+        self.assertTrue(all(r['when'] is None for r in result['items'] if r['badges'][0]['kind'] != 'trello'))
 
     def test_dated_work_first_then_the_latest_activity(self):
         self.digest('2026-10-20', [('open item', 'Bugünkü iş', 'accepted')])

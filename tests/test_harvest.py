@@ -90,6 +90,18 @@ class HarvestTest(unittest.TestCase):
         self.assertIn('\nsession: {', digest)
         self.assertNotIn('\nharvest:', digest)
 
+    def test_items_get_a_short_line(self):
+        # Home shows the short line; the full sentence stays one click away.
+        self.thread('tttt7777', [('Budget dashboard stays open until the client replies.', 'Noted.')])
+        open_item = dict(type='open_item', statement='The Budget dashboard revision stays open until the client replies.',
+                         topic='  Budget dashboard\n revision is open ', exchange=1, quote='Budget dashboard stays open until the client replies')
+        fact = dict(type='fact', statement='The client replies by mail.', exchange=1, quote='until the client replies')
+        with self.items(open_item, fact), patch.object(jev, 'api_key', return_value=None):
+            rel = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None)['digests'][0]
+        text = (self.root / rel).read_text(encoding='utf-8')
+        self.assertIn('\n  » Budget dashboard revision is open\n', text)
+        self.assertEqual(text.count('  » '), 1)  # an item without one keeps only its sentence
+
     def test_assistant_suggestion_is_not_filed_as_the_owners_decision(self):
         self.thread('bbbb2222', [('What should we do about ECC?', 'I recommend installing only selected skills.')])
         item = dict(type='decision', statement='Only selected ECC skills will be installed.', exchange=1,

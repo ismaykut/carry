@@ -202,6 +202,22 @@ class DigestTest(unittest.TestCase):
         old = {it['statement']: it for it in digest.parse(DIGEST)['items']}
         self.assertEqual((old['The build takes 32 seconds.']['exchange'], old['The build takes 32 seconds.']['why']), (3, ''))
 
+    def test_the_short_line_is_read_and_never_changes_the_item(self):
+        # The short line Home shows (») sits under the item: the id, and so every decision and
+        # every done mark, stays the one of the full sentence.
+        text = DIGEST.replace('  > invite two colleagues *(exchange 2, owner)*',
+                              '  » Two colleagues to invite\n  > invite two colleagues *(exchange 2, owner)*')
+        short = {it['statement']: it for it in digest.parse(text)['items']}['Invite two colleagues to the repository.']
+        plain = {it['statement']: it for it in digest.parse(DIGEST)['items']}['Invite two colleagues to the repository.']
+        self.assertEqual((short['topic'], short['id'], short['exchange']), ('Two colleagues to invite', plain['id'], 2))
+        self.assertEqual(plain['topic'], '')
+
+    def test_recheck_keeps_the_short_line(self):
+        (self.root / self.rel).write_text(DIGEST.replace('the Mac mini has 16 GB *(exchange 4, owner, 2026-09-27)*',
+                                                         'the Mac mini has 16 GB *(exchange 4, owner, 2026-09-27)*\n  » Mac mini memory'), encoding='utf-8')
+        self.recheck(('new', str(self.root / 'notes' / 'Mac mini.md')))
+        self.assertEqual(self.ids()['The Mac mini has 16 GB.']['topic'], 'Mac mini memory')
+
     def recheck(self, verdict, related=True):
         def fake(cands, ws, which, language):
             if related:

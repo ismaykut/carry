@@ -32,6 +32,8 @@ ITEM = re.compile(r'^- \*\*(?P<tag>[^*]+?):\*\* (?P<statement>.+?)(?: ↔ (?P<ma
 QUOTE = re.compile(r'^\s+> (?P<quote>.*?) \*\((?P<unit>exchange|segment) (?P<exchange>\d+), (?P<speaker>[^,)]+)(?:, (?P<date>\d{4}-\d{2}-\d{2}))?\)\*\s*$')
 NOTE_SIDE = re.compile(r'^\s+≠ (?P<text>.+)$')
 WHY = re.compile(r'^\s+∵ (?P<text>.+)$')
+# The item in a few words, for Home and the Review list; the full sentence stays the item.
+TOPIC = re.compile(r'^\s+» (?P<text>.+)$')
 FOLDED_ITEM = re.compile(r'^- (?P<statement>.+?) → (?P<match>\[\[[^\]]+\]\])\s*$')
 ACTIONABLE = ('new', 'conflict', 'review')
 FOLDED = ('resolved', 'dropped', 'known')
@@ -77,14 +79,15 @@ def parse(text):
             continue
         decision, bare = decision_of(line)
         if section in ACTIONABLE and (m := ITEM.match(bare)):
-            # The item's indented lines, in any order: quote (>), the note's side (≠), the judge's reason (∵).
+            # The item's indented lines, in any order: quote (>), the note's side (≠), the judge's reason (∵),
+            # the short line (»).
             follow = []
             for extra in lines[n + 1:]:
                 if not extra.startswith((' ', '\t')) or not extra.strip():
                     break
                 follow.append(extra)
             first = lambda pattern: next(filter(None, map(pattern.match, follow)), None)
-            q, side, why = first(QUOTE), first(NOTE_SIDE), first(WHY)
+            q, side, why, topic = first(QUOTE), first(NOTE_SIDE), first(WHY), first(TOPIC)
             items.append(dict(id=item_id(m['statement']), section=section, tag=m['tag'].strip(),
                               kind=m['tag'].split(' · ')[0].strip(), statement=m['statement'].strip(),
                               match=m['match'] or '', quote=q['quote'] if q else '',
@@ -93,6 +96,7 @@ def parse(text):
                               date=(q['date'] if q else None) or str(front.get('created') or ''),
                               said=q['date'] if q and q['date'] else '',
                               match_text=side['text'].strip() if side else '', why=why['text'].strip() if why else '',
+                              topic=topic['text'].strip() if topic else '',
                               decision=decision, line=n))
         elif section in FOLDED and (m := FOLDED_ITEM.match(bare)):
             items.append(dict(id=item_id(m['statement']), section=section, statement=m['statement'].strip(),
@@ -341,6 +345,8 @@ def _item_lines(it, match, note_text='', why=''):
         out.append(f'  ≠ {note_text}')
     if why:
         out.append(f'  ∵ {why}')
+    if it.get('topic'):
+        out.append(f"  » {it['topic']}")
     return out
 
 
