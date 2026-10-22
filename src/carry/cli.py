@@ -557,6 +557,20 @@ def _session_hooks(args, action):
     return EXIT_OK
 
 
+def _session_folders(args):
+    """The chat folders: chats opened in them or their subfolders are recapped into the vault too.
+    Their hooks are the vault's (`session end`, `session checkpoint`), set in each folder's settings."""
+    from . import harvest
+    ws = open_workspace(args.workspace)
+    if args.add or args.remove:
+        folders = harvest.set_chat_folder(ws, args.add or args.remove, on=bool(args.add))
+    else:
+        folders = harvest.chat_folders(ws.state_dir)
+    _print(dict(folders=[str(f) for f in folders]), args.json,
+           [str(f) for f in folders] or ['no chat folders: only chats opened in the vault are recapped'])
+    return EXIT_OK
+
+
 def _session_schedule(args, action):
     """The nightly sweep: install, remove or show it (one launchd job or Windows task per user)."""
     from . import harvest
@@ -606,9 +620,10 @@ def _session_run(args, thread=None, trigger=None):
 
 
 def cmd_session(args):
-    """`carry session start | end | checkpoint | sweep | schedule | hooks`: the state pack a thread
-    starts from, the recap of a finished thread, the recap so far before a chat compacts, the
-    nightly sweep of idle threads, that sweep's schedule, and the hooks that run them."""
+    """`carry session start | end | checkpoint | sweep | schedule | hooks | folders`: the state pack a
+    thread starts from, the recap of a finished thread, the recap so far before a chat compacts, the
+    nightly sweep of idle threads, that sweep's schedule, the hooks that run them, and the folders
+    besides the vault whose chats are recapped."""
     command = args.session_command
     if command == 'start':
         return cmd_context(args)
@@ -623,6 +638,8 @@ def cmd_session(args):
         return _session_hook(args, command)
     if command == 'sweep':
         return _session_run(args)
+    if command == 'folders':
+        return _session_folders(args)
     action = 'install' if args.install else 'remove' if args.remove else 'status'
     if command == 'hooks':
         return _session_hooks(args, action)
@@ -984,6 +1001,11 @@ def build_parser():
     what.add_argument("--status", action="store_true")
     hk.add_argument("--vault", help="vault folder (default: the workspace's vault source)")
     hk.add_argument("--client", choices=("claude", "codex", "both"), default="both")
+    fo = sssub.add_parser("folders", help="folders besides the vault whose chats are recapped into it, with their "
+                                          "subfolders (this device); shows them by default")
+    what = fo.add_mutually_exclusive_group()
+    what.add_argument("--add", metavar="FOLDER")
+    what.add_argument("--remove", metavar="FOLDER")
     ss.set_defaults(func=cmd_session)
 
     cx = sub.add_parser("context", help="old name of `carry session start`")

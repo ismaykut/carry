@@ -106,28 +106,116 @@ def claude_project_dir(root):
     return Path.home() / '.claude' / 'projects' / re.sub(r'[^A-Za-z0-9]', '-', str(root))
 
 
-def find_threads(root):
-    """(client, thread id, path) for every transcript whose working directory is the vault."""
+def _under(path, folder):
+    return path == folder or folder in path.parents
+
+
+def _claude_cwd(path):
+    """The working directory Claude Code kept a transcript under: the first `cwd` its project
+    folder is named after (a chat moved to another folder keeps lines from where it started)."""
+    try:
+        with open(path, encoding='utf-8', errors='ignore') as handle:
+            for line in handle:
+                if '"cwd"' not in line:
+                    continue
+                try:
+                    cwd = json.loads(line).get('cwd')
+                except ValueError:
+                    continue
+                if isinstance(cwd, str) and claude_project_dir(cwd).name == Path(path).parent.name:
+                    return Path(cwd)
+    except OSError:
+        pass
+    return None
+
+
+def _codex_meta(path):
+    """A Codex rollout's session_meta payload, or None for a review or subagent thread."""
+    try:
+        with open(path, encoding='utf-8', errors='ignore') as handle:
+            first = json.loads(handle.readline() or '{}')
+    except (OSError, ValueError):
+        return None
+    meta = first.get('payload') or {}
+    # Guardian reviews and subagents share the parent's session: only the owner's thread counts.
+    if first.get('type') != 'session_meta' or meta.get('parent_thread_id') or meta.get('thread_source', 'user') != 'user':
+        return None
+    return meta if meta.get('cwd') else None
+
+
+def find_threads(root, folders=()):
+    """(client, thread id, path) for every transcript whose working directory is the vault, or
+    the owner's chat folders and their subfolders (`chat_folders`)."""
     root = Path(root).resolve()
+    folders = [Path(f).resolve() for f in folders]
     found = []
     project = claude_project_dir(root)
     if project.is_dir():
         found += [('claude', p.stem, p) for p in sorted(project.glob('*.jsonl'))]
+    projects = Path.home() / '.claude' / 'projects'
+    if folders and projects.is_dir():
+        prefixes = [claude_project_dir(f).name for f in folders]
+        for kept in sorted(projects.iterdir()):
+            # The folder name is the path with every other character a dash: a prefix only proposes,
+            # the transcript's own working directory decides.
+            if kept == project or not any(kept.name == p or kept.name.startswith(p + '-') for p in prefixes):
+                continue
+            for p in sorted(kept.glob('*.jsonl')):
+                cwd = _claude_cwd(p)
+                if cwd and any(_under(cwd.resolve(), f) for f in folders):
+                    found.append(('claude', p.stem, p))
     sessions = Path.home() / '.codex' / 'sessions'
     if sessions.is_dir():
         for p in sorted(sessions.rglob('*.jsonl')):
-            try:
-                with open(p, encoding='utf-8', errors='ignore') as handle:
-                    first = json.loads(handle.readline() or '{}')
-            except (OSError, ValueError):
+            meta = _codex_meta(p)
+            if not meta:
                 continue
-            meta = first.get('payload') or {}
-            # Guardian reviews and subagents share the parent's session: only the owner's thread counts.
-            if meta.get('parent_thread_id') or meta.get('thread_source', 'user') != 'user':
-                continue
-            if first.get('type') == 'session_meta' and meta.get('cwd') and Path(meta['cwd']).resolve() == root:
+            cwd = Path(meta['cwd']).resolve()
+            if cwd == root or any(_under(cwd, f) for f in folders):
                 found.append(('codex', meta.get('id') or p.stem, p))
-    return found
+    seen = set()  # a chat folder may hold the vault
+    return [t for t in found if not ((t[0], t[1]) in seen or seen.add((t[0], t[1])))]
+
+
+def thread_folder(client, path, root):
+    """Where a chat outside the vault was opened, as `~/...`; None for a vault chat."""
+    if client == 'claude':
+        cwd = _claude_cwd(path)
+    else:
+        meta = _codex_meta(path)
+        cwd = Path(meta['cwd']) if meta else None
+    if cwd is None or cwd.resolve() == Path(root).resolve():
+        return None
+    try:
+        return '~/' + cwd.resolve().relative_to(Path.home()).as_posix()
+    except ValueError:
+        return str(cwd.resolve())
+
+
+FOLDERS_KEY = 'folders'
+
+
+def chat_folders(state_dir):
+    """Folders besides the vault whose chats are recapped into it. This device's list, kept in
+    harvest.json next to the drafts' language: absolute paths do not travel to other devices."""
+    try:
+        folders = json.loads((Path(state_dir) / STATE_NAME).read_text(encoding='utf-8')).get(FOLDERS_KEY)
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [Path(f) for f in folders if isinstance(f, str)] if isinstance(folders, list) else []
+
+
+def set_chat_folder(workspace, folder, on=True):
+    """Add a chat folder (it must exist) or remove one; returns the list."""
+    folder = Path(folder).expanduser().resolve()
+    if on and not folder.is_dir():
+        raise CarryError('chat_folder_missing')
+
+    def change(state):
+        held = [f for f in state.get(FOLDERS_KEY) or [] if isinstance(f, str) and f != str(folder)]
+        state[FOLDERS_KEY] = held + [str(folder)] if on else held
+    _update_state(workspace.state_dir, change)
+    return chat_folders(workspace.state_dir)
 
 
 TITLE_MAX = 120
@@ -184,7 +272,9 @@ def recap_topic(root, front, look=True):
     if not isinstance(thread, str) or ':' not in thread:
         return ''
     client, thread_id = thread.split(':', 1)
-    path = claude_project_dir(Path(root).resolve()) / f'{thread_id}.jsonl' if client == 'claude' else Path.home() / CODEX_INDEX
+    folder = meta.get('folder')  # a chat opened outside the vault is kept under its own folder's name
+    kept = Path(folder).expanduser() if isinstance(folder, str) and folder else Path(root).resolve()
+    path = claude_project_dir(kept) / f'{thread_id}.jsonl' if client == 'claude' else Path.home() / CODEX_INDEX
     try:
         mtime = path.stat().st_mtime
     except OSError:
@@ -700,10 +790,10 @@ def vault_root(workspace, override=None):
 MIN_EXCHANGES = 2  # a one-question thread rarely holds a durable decision and costs a full extraction
 
 
-def thread_from_path(path, root):
+def thread_from_path(path, root, folders=()):
     """(client, thread id, path) for one transcript, or None when it is not a thread of this vault."""
     path = Path(path).expanduser().resolve()
-    for client, thread_id, p in find_threads(root):
+    for client, thread_id, p in find_threads(root, folders):
         if p.resolve() == path:
             return client, thread_id, p
     return None
@@ -725,12 +815,13 @@ def run(workspace, root=None, dry_run=False, include_filed=False, limit=None, mi
     # One rule for every Jev use: only when the owner chose Jev as the checker in search.
     key = jev.api_key() if workspace.retrieval.reranker == 'jev' else None
     report = dict(threads=0, harvested=0, skipped_filed=0, skipped_active=0, pending=0, busy=0, items=0, digests=[])
+    folders = chat_folders(workspace.state_dir)
     if thread is not None:
-        one = thread_from_path(thread, root)
+        one = thread_from_path(thread, root, folders)
         threads = [one] if one else []
         min_idle = 0  # the client just closed or compacts it
     else:
-        threads = find_threads(root)
+        threads = find_threads(root, folders)
 
     def save(entry_key, entry):
         if not dry_run:
@@ -809,6 +900,9 @@ def run(workspace, root=None, dry_run=False, include_filed=False, limit=None, mi
                 judge = 'jev' if key else 'agent' if agent_ran else None
                 meta = dict(extractor=chosen, judge=judge, compared=judge is not None, trigger=trigger,
                             dropped_without_quote=dropped, thread=entry_key, exchanges=[fresh[0]['i'], done])
+                folder = thread_folder(client, path, root)
+                if folder:
+                    meta['folder'] = folder
                 if not any(groups.values()):
                     # Nothing worth reviewing: no empty draft in the inbox.
                     save(entry_key, dict(mtime=mtime, status=status, exchanges_done=done, digest=None))
@@ -854,7 +948,8 @@ def spawn_from_hook(state_dir, payload, root, language=None, python=None, comman
     if command not in ('end', 'checkpoint'):
         raise CarryError('invalid_session_hook')
     transcript = payload.get('transcript_path')
-    if not transcript or not in_vault(payload.get('cwd') or '', root):
+    cwd = payload.get('cwd') or ''
+    if not transcript or not any(in_vault(cwd, r) for r in [root, *chat_folders(state_dir)]):
         return False
     try:
         # The app's draft language wins over the --language baked into older hook commands.

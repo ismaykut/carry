@@ -433,6 +433,89 @@ class HarvestTest(unittest.TestCase):
         self.assertEqual(harvest.recap_topic(self.root, {'title': 'Kept', **old}), 'Kept')
         self.assertEqual(harvest.recap_topic(self.root, {'session': {'thread': 'claude:gone'}}), '')
 
+    def folder_thread(self, cwd, name, exchanges, title=None, project=None):
+        """A Claude Code chat opened in `cwd`, kept where Claude Code keeps it: the folder named after `cwd`."""
+        lines = [json.dumps({'type': 'attachment', 'cwd': str(cwd)})]
+        for user, assistant in exchanges:
+            lines += [claude_line('user', user), claude_line('assistant', [{'type': 'text', 'text': assistant}])]
+        if title:
+            lines.append(json.dumps({'type': 'ai-title', 'aiTitle': title}))
+        folder = project or harvest.claude_project_dir(cwd); folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (name + '.jsonl')
+        path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        os.utime(path, (time.time() - 3600, time.time() - 3600))
+        return path
+
+    def test_chats_of_a_chat_folder_are_found_with_its_subfolders(self):
+        brands = self.base / 'work' / 'brands'; (brands / 'acme').mkdir(parents=True)
+        (self.base / 'work' / 'brands-old').mkdir()
+        self.folder_thread(brands, 'bbbb0001', [('Which brand first?', 'Acme.')])
+        self.folder_thread(brands / 'acme', 'bbbb0002', [('Acme stage check.', 'Done.')])
+        # Claude Code names its folders by the path with every other character a dash: `brands-old`
+        # shares the prefix of `brands` but is not under it.
+        self.folder_thread(self.base / 'work' / 'brands-old', 'bbbb0003', [('Old.', 'Old.')])
+        # A chat moved into the folder keeps lines from where it started.
+        moved = self.folder_thread(self.root, 'bbbb0004', [('Started in the vault.', 'Then moved.')],
+                                   project=harvest.claude_project_dir(brands / 'acme'))
+        with open(moved, 'a', encoding='utf-8') as f:
+            f.write(json.dumps({'type': 'attachment', 'cwd': str(brands / 'acme')}) + '\n')
+        self.assertEqual([t for _, t, _ in harvest.find_threads(self.root)], [])
+        found = [t for _, t, _ in harvest.find_threads(self.root, [brands])]
+        self.assertEqual(sorted(found), ['bbbb0001', 'bbbb0002', 'bbbb0004'])
+        # A folder that holds the vault lists each chat once.
+        self.thread('aaaa0001', [('Vault chat.', 'OK.')])
+        found = [t for _, t, _ in harvest.find_threads(self.root, [self.base])]
+        self.assertEqual(found.count('aaaa0001'), 1)
+
+    def test_chat_folders_are_a_device_list_beside_the_recap_state(self):
+        brands = self.base / 'brands'; brands.mkdir()
+        harvest.set_draft_language(self.ws, 'Turkish')
+        self.assertEqual(harvest.chat_folders(self.ws.state_dir), [])
+        self.assertEqual(harvest.set_chat_folder(self.ws, brands), [brands])
+        self.assertEqual(harvest.set_chat_folder(self.ws, str(brands) + '/'), [brands])
+        with self.assertRaises(CarryError):
+            harvest.set_chat_folder(self.ws, self.base / 'missing')
+        self.assertEqual(harvest.draft_language(self.ws, self.root), 'Turkish')
+        self.assertEqual(harvest.set_chat_folder(self.ws, brands, on=False), [])
+
+    def test_hook_spawns_for_a_chat_folder_once_it_is_listed(self):
+        brands = self.base / 'brands'; (brands / 'acme').mkdir(parents=True)
+        payload = dict(transcript_path=str(self.base / 'x.jsonl'), cwd=str(brands / 'acme'), hook_event_name='SessionEnd')
+        with patch('subprocess.Popen') as popen:
+            self.assertFalse(harvest.spawn_from_hook(self.ws.state_dir, payload, self.root))
+            harvest.set_chat_folder(self.ws, brands)
+            self.assertTrue(harvest.spawn_from_hook(self.ws.state_dir, payload, self.root))
+        self.assertEqual(popen.call_count, 1)
+        self.assertIn(str(self.root), popen.call_args_list[0][0][0])
+
+    def test_a_folder_chat_is_recapped_into_the_vault_with_its_folder(self):
+        brands = self.base / 'brands'; (brands / 'acme').mkdir(parents=True)
+        harvest.set_chat_folder(self.ws, brands)
+        path = self.folder_thread(brands / 'acme', 'cccc0001', [('We will ship the pilot on 15 October, decided.', 'Noted.')])
+        good = dict(type='decision', statement='The pilot ships on 15 October.', exchange=1, quote='ship the pilot on 15 October')
+        with self.items(good), patch.object(jev, 'api_key', return_value=None):
+            report = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None, thread=str(path))
+        self.assertEqual(report['harvested'], 1)
+        text = (self.root / report['digests'][0]).read_text(encoding='utf-8')
+        meta = json.loads(next(l for l in text.splitlines() if l.startswith('session: '))[len('session: '):])
+        self.assertEqual(Path(meta['folder']).expanduser(), brands / 'acme')
+        # The chat had no name when it was recapped: Review finds it later from the folder it was kept under.
+        with open(path, 'a', encoding='utf-8') as f:
+            f.write(json.dumps({'type': 'custom-title', 'customTitle': 'Acme · Pilot (1)'}) + '\n')
+        self.assertEqual(harvest.recap_topic(self.root, {'session': meta}), 'Acme · Pilot (1)')
+        # A vault chat's recap stays as it was: no folder.
+        vault_path = self.thread('cccc0002', [('We will ship the pilot on 15 October, decided.', 'Noted.')])
+        with self.items(good), patch.object(jev, 'api_key', return_value=None):
+            report = harvest.run(self.ws, which='claude:sonnet', progress=lambda m: None, thread=str(vault_path))
+        self.assertNotIn('"folder"', (self.root / report['digests'][0]).read_text(encoding='utf-8'))
+
+    def test_a_codex_chat_is_found_in_a_chat_folder(self):
+        brands = self.base / 'brands'; (brands / 'acme').mkdir(parents=True)
+        sessions = self.home / '.codex' / 'sessions' / '2026' / '10' / '22'; sessions.mkdir(parents=True)
+        (sessions / 'rollout-a.jsonl').write_text(json.dumps({'type': 'session_meta', 'payload': {'id': 'acme1', 'cwd': str(brands / 'acme')}}) + '\n', encoding='utf-8')
+        self.assertNotIn(('codex', 'acme1'), [(c, t) for c, t, _ in harvest.find_threads(self.root)])
+        self.assertIn(('codex', 'acme1'), [(c, t) for c, t, _ in harvest.find_threads(self.root, [brands])])
+
     def test_a_codex_chat_is_named_from_its_session_index(self):
         index = self.home / '.codex' / 'session_index.jsonl'; index.parent.mkdir(parents=True)
         index.write_text('\n'.join(json.dumps(x) for x in [
