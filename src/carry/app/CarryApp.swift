@@ -1834,6 +1834,14 @@ struct StatusSummary: View {
 
 struct Overview: View {
     @ObservedObject var model: Model
+    @ObservedObject var recorder = MeetingRecorder.shared
+    @State private var meetings: [[String: Any]] = []
+    @State private var meetingSource = ""
+    /// Today's meetings in the order they were held; a recording under two minutes is a test.
+    var today: [[String: Any]] {
+        let day = TrelloSettings.day.string(from: Date())
+        return meetings.filter { str($0, "started", "").hasPrefix(day) && num($0, "minutes") >= 2 }.reversed()
+    }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -1842,16 +1850,27 @@ struct Overview: View {
                               text: T("Carry connects your AI assistant to your knowledge base.", "Carry, yapay zekâ asistanınızı bilgi bankanıza bağlar."))
                     Button(T("Start setup", "Kuruluma başla")) { model.startOnboarding() }.buttonStyle(.borderedProminent).controlSize(.large)
                 } else {
-                    Text(T("Your work", "İşleriniz")).font(.largeTitle.bold())
+                    Text(T("Today, \(Self.date())", "Bugün, \(Self.date())")).font(.largeTitle.bold())
                     FlowLayout(spacing: 8) {
                         Pill(title: T("Review", "İncele"), icon: "checkmark.circle", count: model.reviewFiles.count) { model.page = "Review" }
                         Pill(title: T("Search notes", "Notlarda ara"), icon: "magnifyingglass") { model.page = "Search" }
                         Pill(title: T("New note", "Yeni not"), icon: "square.and.pencil") { model.showNewNote = true }
                     }
                     StatusSummary(model: model)
-                    WorkList(model: model)
+                    WorkList(model: model, meetings: today, meetingSource: meetingSource)
                 }
             }.padding(30).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onAppear(perform: loadMeetings)
+        .onChange(of: recorder.changed) { loadMeetings() }  // a meeting saved or its summary done
+    }
+    static func date() -> String {
+        let out = DateFormatter(); out.locale = Lang.locale; out.setLocalizedDateFormatFromTemplate("d MMMM EEEE")
+        return out.string(from: Date())
+    }
+    func loadMeetings() {
+        model.run("meeting_list", clearError: false, quiet: true) { value in
+            meetings = value["meetings"] as? [[String: Any]] ?? []; meetingSource = str(value, "source_id", "")
         }
     }
 }
@@ -1875,20 +1894,42 @@ func dayLabel(_ iso: String) -> String {
     model.openNote(path, source: sid.isEmpty ? nil : sid)
 }
 
-/// İşleriniz: one row per piece of work, its sources as badges; dated work first.
+/// İşleriniz by when they are due: today with today's meetings, what was left open in chats,
+/// meetings and the team notes, the next seven days by board; the rest folded with its count.
 struct WorkList: View {
     @ObservedObject var model: Model
-    @State private var all = false
+    var meetings: [[String: Any]] = []
+    var meetingSource = ""
+    @State private var allOpen = false
+    @State private var boards: Set<String> = []
+    @State private var showLate = false
+    @State private var showOther = false
     @State private var showOwned = false
     @State private var showDecisions = false
-    static let first = 12
+    static let first = 5
     var rows: [[String: Any]] { model.work["items"] as? [[String: Any]] ?? [] }
     var owned: [[String: Any]] { model.work["owned"] as? [[String: Any]] ?? [] }
     var decisions: [[String: Any]] { model.work["decisions"] as? [[String: Any]] ?? [] }
     var trello: [String: Any] { model.work["trello"] as? [String: Any] ?? [:] }
+    func card(_ row: [String: Any]) -> Bool { str((row["badges"] as? [[String: Any]])?.first ?? [:], "kind", "") == "trello" }
+    func due(_ when: String) -> [[String: Any]] { rows.filter { str($0, "when", "") == when } }
+    var open: [[String: Any]] { rows.filter { !card($0) } }
+    var other: [[String: Any]] { rows.filter { card($0) && ["later", ""].contains(str($0, "when", "")) } }
+    /// The next seven days' cards, one group per board, the board with the nearest card first.
+    var week: [(board: String, cards: [[String: Any]])] {
+        var out: [(board: String, cards: [[String: Any]])] = []
+        for row in due("week") {
+            let board = str((row["badges"] as? [[String: Any]])?.first ?? [:], "board", "")
+            if let i = out.firstIndex(where: { $0.board == board }) { out[i].cards.append(row) } else { out.append((board, [row])) }
+        }
+        return out
+    }
+    func expanded(_ board: String) -> Binding<Bool> {
+        Binding(get: { boards.contains(board) }, set: { if $0 { boards.insert(board) } else { boards.remove(board) } })
+    }
     @AppStorage("hideTeamHint") private var hideTeamHint = false
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 22) {
             if !model.profile.isEmpty && !model.teamConnected && !hideTeamHint {
                 TeamNotesHint(model: model) { hideTeamHint = true }
                     .padding(12).background(Color.accentColor.opacity(0.07)).clipShape(RoundedRectangle(cornerRadius: 10))
@@ -1915,23 +1956,50 @@ struct WorkList: View {
             }
             if model.work.isEmpty {
                 ProgressView().controlSize(.small)
-            } else if rows.isEmpty {
+            } else if rows.isEmpty && meetings.isEmpty {
                 Text(T("Nothing waits for you. Your Trello cards and the work you accept in Review show up here.",
                        "Sizi bekleyen bir iş yok. Trello kartlarınız ve İncele'de kabul ettiğiniz işler burada görünür.")).foregroundStyle(.secondary)
             } else {
-                let shown = all ? rows : Array(rows.prefix(Self.first))
-                VStack(spacing: 0) {
-                    ForEach(shown.indices, id: \.self) { i in
-                        WorkRow(model: model, row: shown[i])
-                        if i < shown.count - 1 { Divider() }
+                let today = due("today")
+                if !meetings.isEmpty || !today.isEmpty {
+                    WorkBox(title: T("Today", "Bugün")) {
+                        ForEach(meetings.indices, id: \.self) { i in
+                            if i > 0 { Divider() }
+                            MeetingLine(model: model, meeting: meetings[i], source: meetingSource)
+                        }
+                        ForEach(today.indices, id: \.self) { i in
+                            if i > 0 || !meetings.isEmpty { Divider() }
+                            WorkRow(model: model, row: today[i])
+                        }
                     }
-                }.padding(.horizontal, 14).background(Color.secondary.opacity(0.05)).clipShape(RoundedRectangle(cornerRadius: 10))
-                if rows.count > Self.first {
-                    HStack {
-                        if !all { Text(T("\(rows.count - Self.first) more", "\(rows.count - Self.first) iş daha")).foregroundStyle(.secondary) }
-                        Button(all ? T("Show fewer", "Daha az göster") : T("Show all", "Tümünü göster")) { all.toggle() }.buttonStyle(.link)
-                    }.font(.callout)
                 }
+                let open = self.open
+                if !open.isEmpty {
+                    let shown = allOpen ? open : Array(open.prefix(Self.first))
+                    WorkBox(title: T("Left open", "Yarım kalanlar"), note: "\(open.count)") {
+                        ForEach(shown.indices, id: \.self) { i in
+                            if i > 0 { Divider() }
+                            WorkRow(model: model, row: shown[i])
+                        }
+                        if open.count > Self.first {
+                            Divider()
+                            Button(allOpen ? T("Show fewer", "Daha az göster") : T("\(open.count - Self.first) more", "\(open.count - Self.first) tane daha")) { allOpen.toggle() }
+                                .buttonStyle(.link).font(.callout).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
+                        }
+                    }
+                }
+                let week = self.week
+                if !week.isEmpty {
+                    WorkBox(title: T("Next 7 days", "Önümüzdeki 7 gün"), note: T("\(due("week").count) cards", "\(due("week").count) kart")) {
+                        ForEach(week.indices, id: \.self) { i in
+                            if i > 0 { Divider() }
+                            if week[i].cards.count == 1 { WorkRow(model: model, row: week[i].cards[0]) }
+                            else { BoardGroup(model: model, board: week[i].board, cards: week[i].cards, expanded: expanded(week[i].board)) }
+                        }
+                    }
+                }
+                folded(T("Late cards", "Gecikmiş kartlar"), Array(due("late").reversed()), $showLate, tint: .red)
+                folded(T("Other cards", "Diğer kartlar"), other, $showOther)
             }
             if !owned.isEmpty {
                 DisclosureGroup(isExpanded: $showOwned) {
@@ -1974,8 +2042,103 @@ struct WorkList: View {
             }
         }
     }
+    /// A folded group of cards with its count; nothing when it is empty.
+    @ViewBuilder func folded(_ title: String, _ cards: [[String: Any]], _ shown: Binding<Bool>, tint: Color = .secondary) -> some View {
+        if !cards.isEmpty {
+            DisclosureGroup(isExpanded: shown) {
+                VStack(spacing: 0) {
+                    ForEach(cards.indices, id: \.self) { i in
+                        if i > 0 { Divider() }
+                        WorkRow(model: model, row: cards[i])
+                    }
+                }.padding(.horizontal, 14).background(Color.secondary.opacity(0.05)).clipShape(RoundedRectangle(cornerRadius: 10)).padding(.top, 6)
+            } label: {
+                HStack(spacing: 6) { Text(title).font(.headline); Text("\(cards.count)").foregroundStyle(tint) }
+            }
+        }
+    }
 }
 
+/// A titled box of Home rows.
+struct WorkBox<Content: View>: View {
+    let title: String
+    var note = ""
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.headline)
+                Spacer()
+                if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.secondary) }
+            }
+            VStack(spacing: 0, content: content).padding(.horizontal, 14).background(Color.secondary.opacity(0.05)).clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}
+
+/// One of today's meetings: its time, its title and how far its summary is; it opens on Meetings.
+struct MeetingLine: View {
+    @ObservedObject var model: Model
+    let meeting: [String: Any]
+    let source: String
+    var body: some View {
+        Button {
+            model.page = "Meetings"
+            model.openNote(str(meeting, "path", ""), source: source.isEmpty ? nil : source)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "waveform").foregroundStyle(.teal).frame(width: 18)
+                Text(String(str(meeting, "started", "").dropFirst(11).prefix(5))).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                Text(str(meeting, "title", "")).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                switch str(meeting, "status", "") {
+                case "done": Badge(text: T("Summary ready", "Özet hazır"), color: .green)
+                case "failed": Badge(text: T("No summary", "Özet çıkmadı"), color: .red)
+                case "raw": Badge(text: T("Transcript only", "Yalnız transkript"), color: .orange)
+                default: Badge(text: T("Summarising…", "Özetleniyor…"))
+                }
+            }.padding(.vertical, 8).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
+
+/// One board's cards for the next seven days: one line, its cards when opened.
+struct BoardGroup: View {
+    @ObservedObject var model: Model
+    let board: String
+    let cards: [[String: Any]]
+    @Binding var expanded: Bool
+    var body: some View {
+        VStack(spacing: 0) {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "square.stack").foregroundStyle(.blue).frame(width: 18)
+                    Text(board.isEmpty ? "Trello" : board).frame(maxWidth: .infinity, alignment: .leading)
+                    let first = dueDay(str(cards[0], "due", ""))
+                    Text(T("\(cards.count) cards · first \(first)", "\(cards.count) kart · ilki \(first)")).font(.caption).foregroundStyle(.secondary)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption).foregroundStyle(.secondary)
+                }.padding(.vertical, 9).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if expanded {
+                ForEach(cards.indices, id: \.self) { i in
+                    Divider()
+                    WorkRow(model: model, row: cards[i]).padding(.leading, 28)
+                }
+            }
+        }
+    }
+}
+
+/// "tomorrow" or the weekday a Trello due date falls on.
+func dueDay(_ iso: String) -> String {
+    let parse = ISO8601DateFormatter(); parse.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    guard let date = parse.date(from: iso) else { return "" }
+    if Calendar.current.isDateInTomorrow(date) { return T("tomorrow", "yarın") }
+    let out = DateFormatter(); out.locale = Lang.locale; out.setLocalizedDateFormatFromTemplate("EEEE")
+    return out.string(from: date)
+}
+
+/// One piece of work on one line: its short name (the full sentence on hover; a click opens it),
+/// where it came from, its due day and, for an item from a chat or meeting, Done.
 struct WorkRow: View {
     @ObservedObject var model: Model
     let row: [String: Any]
@@ -1990,35 +2153,35 @@ struct WorkRow: View {
         }
     }
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon.0).foregroundStyle(icon.1).frame(width: 18).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 5) {
-                Button { openWork(model, row["open"] as? [String: Any] ?? [:]) } label: {
-                    Text(str(row, "title")).lineLimit(2).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(str(row, "title", ""))
-                FlowLayout(spacing: 6) { ForEach(badges.indices, id: \.self) { i in badge(badges[i]) } }
+        let title = str(row, "title", ""), detail = str(row, "detail", "")
+        HStack(spacing: 10) {
+            Image(systemName: icon.0).foregroundStyle(icon.1).frame(width: 18)
+            Button { openWork(model, row["open"] as? [String: Any] ?? [:]) } label: {
+                Text(title).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(detail.isEmpty ? title : detail)
+            ForEach(badges.indices, id: \.self) { i in badge(badges[i]) }
+            if str(row, "when", "") != "today", let due = trelloDue(str(row, "due", "")) {
+                Text(due.text).font(.caption.weight(.medium)).foregroundStyle(due.late ? .red : .secondary).fixedSize()
             }
-            VStack(alignment: .trailing, spacing: 6) {
-                if let due = trelloDue(str(row, "due", "")) { Text(due.text).font(.caption.weight(.medium)).foregroundStyle(due.late ? .red : .secondary) }
-                if !done.isEmpty {
-                    Button(T("Done", "Bitti")) { model.run("work_done", ["done": done], quiet: true) { model.work = $0 } }
-                        .controlSize(.small).help(T("Leaves the list; the chat it came from stays as it is.", "Listeden çıkar; geldiği sohbet olduğu gibi kalır."))
-                }
+            if !done.isEmpty {
+                Button(T("Done", "Bitti")) { model.run("work_done", ["done": done], quiet: true) { model.work = $0 } }
+                    .controlSize(.small).help(T("Leaves the list; the chat it came from stays as it is.", "Listeden çıkar; geldiği sohbet olduğu gibi kalır."))
             }
-        }.padding(.vertical, 10)
+        }.padding(.vertical, 8)
     }
     func label(_ b: [String: Any]) -> String {
         switch str(b, "kind", "") {
-        case "trello": return ["Trello", str(b, "board", ""), str(b, "list", "")].filter { !$0.isEmpty }.joined(separator: " · ")
+        case "trello": return str(b, "board", "").isEmpty ? "Trello" : str(b, "board", "")
         case "okb": return str(b, "state", "") == "handed" ? T("Team notes · handed to you", "Ekip notları · size devredildi") : T("Team notes · waiting for your review", "Ekip notları · inceleme bekliyor")
         case "meeting": return T("Meeting · ", "Toplantı · ") + dayLabel(str(b, "day", ""))
         default: return T("Chat · ", "Sohbet · ") + dayLabel(str(b, "day", ""))
         }
     }
     func badge(_ b: [String: Any]) -> some View {
-        Button { openWork(model, b) } label: {
-            Text(label(b)).font(.caption).lineLimit(1).padding(.horizontal, 7).padding(.vertical, 2).background(Color.secondary.opacity(0.12)).clipShape(Capsule())
-        }.buttonStyle(.plain).help(T("Open", "Aç"))
+        let trello = ["Trello", str(b, "board", ""), str(b, "list", "")].filter { !$0.isEmpty }.joined(separator: " · ")
+        return Button { openWork(model, b) } label: {
+            Text(label(b)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }.buttonStyle(.plain).fixedSize().help(str(b, "kind", "") == "trello" ? trello : T("Open", "Aç"))
     }
 }
 
