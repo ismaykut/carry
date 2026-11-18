@@ -17,9 +17,9 @@ dependencies = [
     "numpy>=1.26,<3",
     "llama-cpp-python>=0.3.36,<0.4; sys_platform != 'win32'",
     # Carry Meet transcribes a meeting again after it ends with Whisper (whisper_model), on
-    # the GPU of an Apple Silicon Mac; the wheel ships whisper.cpp built for it. Elsewhere the
-    # live on-device transcript stays.
-    "pywhispercpp>=1.5.1,<2; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    # the GPU of an Apple Silicon Mac; the wheel ships whisper.cpp built for it. On Windows
+    # (not ARM) it runs on the processor and is the only transcript (no live recognizer there).
+    "pywhispercpp>=1.5.1,<2; (sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'win32' and platform_machine != 'ARM64')",
 ]
 
 [project.optional-dependencies]
@@ -28,6 +28,9 @@ dependencies = [
 embed = ["numpy>=1.26,<3"]
 yaml = ["PyYAML>=6,<7"]
 rerank = ["sentence-transformers>=5,<6", "torch>=2,<3"]
+# The Windows app (carry.winapp): a WebView2 window, and the microphone and the call's audio
+# through WASAPI. Kept apart so a machine where these do not install still gets the core.
+windows = ["pywebview>=6,<7; sys_platform == 'win32'", "soundcard>=0.4.4,<0.5; sys_platform == 'win32'"]
 
 [project.scripts]
 carry = "carry.cli:main"
@@ -41,4 +44,4 @@ where = ["src"]
 # The synthetic corpus ships with the package: the demo and the acceptance run
 # must work from an installed wheel, with no network fetch.
 carry = ["py.typed", "fixtures/*/*.md", "fixtures/*/*/*.md",
-         "templates/vault/*", "templates/vault/*/*", "templates/vault/*/*/*", "app/*.swift", "app/*.icns"]
+         "templates/vault/*", "templates/vault/*/*", "templates/vault/*/*/*", "app/*.swift", "app/*.icns", "winapp/*.html", "winapp/*.ico"]

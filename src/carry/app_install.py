@@ -62,6 +62,9 @@ def build_error(output):
 
 
 def install(target=DEFAULT_PATH, workspace=None, python=None):
+    if sys.platform == 'win32':
+        from .winapp import install as windows  # a Start menu shortcut, no build
+        return windows.install(workspace=workspace, python=python)
     if sys.platform != 'darwin':
         raise CarryError('app_requires_macos')
     compiler = swiftc()
@@ -120,6 +123,9 @@ def install(target=DEFAULT_PATH, workspace=None, python=None):
 
 
 def remove(target=DEFAULT_PATH):
+    if sys.platform == 'win32':
+        from .winapp import install as windows
+        return windows.remove()
     target = Path(target).expanduser()
     if target.exists():
         if not _ours(target):

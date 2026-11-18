@@ -9,6 +9,10 @@ a meeting. Then, in the background and still on this Mac, Whisper transcribes ea
 Apple's; the audio is deleted whatever happens, and nothing goes online. When no Whisper model
 is installed the audio is deleted at Stop and Apple's transcript stays.
 
+On Windows (carry.winapp) there is no live recognizer: the app records the microphone and the
+call (WASAPI loopback) to the same WAV files and saves an empty transcript for Whisper to fill.
+A failed Whisper run there keeps the audio, since it is the only copy, for a retry.
+
 The summary runs once, only on an assistant connected to the notes folder (Claude Sonnet,
 else Codex), the transcript in parts within a fixed budget; with none connected the note
 keeps its raw transcript and says how to connect one. Every summary point and item carries a
@@ -829,8 +833,10 @@ def transcribe(ws, rel, root, name):
     transcript stays and the summary goes on. Returns whether Whisper's transcript was kept."""
     from . import whisper_model
     folder = _audio_root(ws) / name
+    keep = False  # the audio is the only copy when the note has no transcript yet (Windows)
     try:
         _, _, front, body = _note(root, rel)
+        keep = not any(LINE.match(l) for l in body.splitlines())
         language = WHISPER_LANGUAGES.get(note_language(front, body), 'en')
         lock = _whisper_lock(ws)
         try:
@@ -854,12 +860,14 @@ def transcribe(ws, rel, root, name):
         if not lines:
             return False
         write_transcript(root, rel, lines, 'whisper+apple' if kept else 'whisper')
+        keep = False
         return True
     except Exception as exc:  # Whisper never costs a meeting: Apple's transcript is already saved
         print(f"{time.strftime('%Y-%m-%d %H:%M')} whisper {rel}: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
         return False
     finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        if not keep:
+            shutil.rmtree(folder, ignore_errors=True)
         import gc
         gc.collect()
 
@@ -892,6 +900,10 @@ def _record(ws, rel, **entry):
             time.sleep(0.05)
         try:
             state = _state(ws)
+            # Audio a failed Whisper run kept (Windows: the only copy) stays named for the retry.
+            kept = (state.get(rel) or {}).get('audio')
+            if 'audio' not in entry and kept and AUDIO_NAME.match(str(kept)) and (_audio_root(ws) / kept).is_dir():
+                entry['audio'] = kept
             state[rel] = dict(entry, updated=time.time())
             atomic_text(ws.state_dir / STATE_NAME, json.dumps(state, indent=1, ensure_ascii=False) + '\n')
         finally:
@@ -900,10 +912,36 @@ def _record(ws, rel, **entry):
 
 def _alive(pid):
     try:
-        os.kill(int(pid), 0)
-    except (OSError, ValueError, TypeError):
+        pid = int(pid)
+    except (ValueError, TypeError):
+        return False
+    if pid <= 0:
+        return False
+    if sys.platform == 'win32':
+        return _alive_windows(pid)  # os.kill(pid, 0) there sends Ctrl+C (signal 0 is CTRL_C_EVENT)
+    try:
+        os.kill(pid, 0)
+    except OSError:
         return False
     return True
+
+
+def _alive_windows(pid):
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() == 5  # access denied: it runs, as someone else
+    try:
+        code = wintypes.DWORD()
+        return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 TASKPOLICY = '/usr/sbin/taskpolicy'
@@ -919,11 +957,32 @@ def spawn(ws, rel, root, python=None, audio=None):
     if sys.platform == 'darwin' and os.path.exists(TASKPOLICY):
         args = [TASKPOLICY, '-c', 'utility'] + args  # measured: no stutter in a video call while it runs
     env = {k: v for k, v in os.environ.items() if k != 'CLAUDECODE' and not k.startswith('CLAUDE_CODE_')}
-    env['PATH'] = ':'.join(dict.fromkeys(harvest.schedule_path_env().split(':') + os.environ.get('PATH', '').split(':')))
+    env['PATH'] = os.pathsep.join(dict.fromkeys(p for p in _assistant_path() + os.environ.get('PATH', '').split(os.pathsep) if p))
     with open(ws.state_dir / LOG_NAME, 'a') as log:
         proc = detached(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env)
+    if sys.platform == 'win32':
+        _below_normal(proc)  # Whisper on the processor: the call keeps its share of it
     _record(ws, rel, status='running', pid=proc.pid, started_at=time.time(), audio=audio)
     return proc
+
+
+def _assistant_path():
+    """Folders the assistants live in, ahead of the app's PATH. On Windows a PATH is split by
+    `;` and its folders hold drive letters, so the macOS list (split by `:`) does not apply."""
+    if sys.platform != 'win32':
+        return harvest.schedule_path_env().split(':')
+    from .background import which
+    folders = [str(Path(found).parent) for found in (which('claude'), which('codex')) if found]
+    appdata = os.environ.get('APPDATA')
+    return folders + [str(Path.home() / '.local' / 'bin')] + ([str(Path(appdata) / 'npm')] if appdata else [])
+
+
+def _below_normal(proc):
+    try:
+        import ctypes
+        ctypes.WinDLL('kernel32').SetPriorityClass(ctypes.c_void_p(int(proc._handle)), 0x4000)  # BELOW_NORMAL_PRIORITY_CLASS
+    except (OSError, AttributeError, ValueError):
+        pass
 
 
 WHISPER_JOB = 'whisper.json'

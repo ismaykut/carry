@@ -3,7 +3,8 @@
 large-v3-turbo as 8-bit GGML with Silero voice detection, from pinned revisions on Hugging
 Face, each file checked against its SHA-256 when downloaded; only `download()` reaches the
 network. On Apple Silicon the model runs on the GPU (Metal): a 44-minute meeting took 107 s
-while a video call ran on the same Mac (measured), and holds about 1 GB while it runs.
+while a video call ran on the same Mac (measured), and holds about 1 GB while it runs. On
+Windows (x64) the same wheel runs on the processor; its speed there is not measured yet.
 
 The output is guarded. Whisper sometimes loops on one phrase; such a stretch is transcribed
 again on its own, which removed every loop measured, else the repeats are collapsed. In
@@ -49,7 +50,7 @@ def model_dir():
 
 
 def runtime_available():
-    """pywhispercpp ships whisper.cpp built for Apple Silicon; elsewhere it is not installed."""
+    """pywhispercpp ships whisper.cpp for Apple Silicon and Windows x64; elsewhere it is not installed."""
     try:
         import pywhispercpp.model  # noqa: F401
     except ImportError:
@@ -108,7 +109,8 @@ def download(progress=None, directory=None, base_url='https://huggingface.co'):
 
 def load(language='tr', directory=None):
     """The model with the settings measured on 56 meetings: beam search of 5, voice detection,
-    no carried-over text between windows (it fed the loops), four threads."""
+    no carried-over text between windows (it fed the loops), four threads on a Mac's GPU; on a
+    processor alone, up to eight."""
     directory = directory or model_dir()
     if not installed(directory):
         raise ProviderUnavailable('whisper_not_installed')
@@ -118,11 +120,18 @@ def load(language='tr', directory=None):
         raise ProviderUnavailable('whisper_runtime_missing')
     try:
         return Model(str(directory / MODEL_FILE), params_sampling_strategy=1, redirect_whispercpp_logs_to=os.devnull,
-                     n_threads=4, language=language, vad=True, vad_model_path=str(directory / VAD_FILE),
+                     n_threads=threads(), language=language, vad=True, vad_model_path=str(directory / VAD_FILE),
                      n_max_text_ctx=0, beam_search={'beam_size': 5, 'patience': -1.0},
                      print_progress=False, print_realtime=False)
     except Exception as exc:
         raise ProviderUnavailable('whisper_load_failed:' + type(exc).__name__)
+
+
+def threads():
+    import sys
+    if sys.platform == 'darwin':
+        return 4  # measured with Metal
+    return max(4, min(8, (os.cpu_count() or 4) - 2))  # leave the call a core or two
 
 
 def read_wav(path):

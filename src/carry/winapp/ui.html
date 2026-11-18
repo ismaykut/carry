@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carry</title>
+<style>
+  :root { --bg: #f7f7f8; --card: #fff; --ink: #1d1d1f; --dim: #6e6e73; --line: #e3e3e6; --accent: #5b4bdb;
+          --red: #d33a2c; --green: #23863a; --amber: #b26a00; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1c1c1e; --card: #2a2a2d; --ink: #f2f2f4; --dim: #a1a1a6; --line: #3a3a3d; --accent: #8f83ff;
+            --red: #ff6b5e; --green: #4cc66a; --amber: #f0a43a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  input, select { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
+  input { flex: 1; min-width: 180px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 6px; padding: 7px 12px; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.stop { background: var(--red); border-color: var(--red); color: #fff; }
+  button.link { border: 0; background: none; color: var(--accent); padding: 2px 4px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .dim { color: var(--dim); }
+  .error { color: var(--red); margin-top: 8px; white-space: pre-wrap; }
+  .note { color: var(--amber); margin-top: 8px; }
+  .clock { font-size: 28px; font-variant-numeric: tabular-nums; margin: 8px 0; }
+  .meter { display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px; align-items: center; margin-top: 6px; }
+  .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--green); transition: width .3s; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li.meeting { padding: 10px 0; border-top: 1px solid var(--line); }
+  li.meeting:first-child { border-top: 0; }
+  .title { font-weight: 600; }
+  .badge { font-size: 12px; border-radius: 10px; padding: 1px 8px; border: 1px solid var(--line); color: var(--dim); }
+  .badge.done { color: var(--green); border-color: var(--green); }
+  .badge.failed { color: var(--red); border-color: var(--red); }
+  .badge.running, .badge.transcribing, .badge.pending { color: var(--amber); border-color: var(--amber); }
+  .item { padding: 10px 0; border-top: 1px solid var(--line); }
+  .item q { display: block; color: var(--dim); margin: 4px 0 6px; quotes: none; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Carry</h1>
+
+  <section class="card" id="update-card" hidden>
+    <h2>Yeni sürüm var</h2>
+    <p class="dim">Güncelle'ye basınca Carry kapanır, yeni sürüm kurulur (bir iki dakika) ve kendiliğinden yeniden açılır.
+      Claude Code açıksa güncellemeden sonra onu da yeniden başlat.</p>
+    <button class="primary" id="update">Güncelle</button>
+    <div class="error" id="update-error"></div>
+  </section>
+
+  <section class="card" id="unsaved-card" hidden>
+    <h2>Kaydedilmemiş toplantı</h2>
+    <div id="unsaved"></div>
+  </section>
+
+  <section class="card">
+    <h2>Toplantı kaydı</h2>
+    <div id="idle">
+      <div class="row">
+        <input id="title" placeholder="Toplantının adı (boş bırakırsan özet adlandırır)">
+        <select id="language"><option value="Turkish">Türkçe</option><option value="English">English</option></select>
+        <button class="primary" id="start">Kaydı başlat</button>
+      </div>
+      <p class="dim">Mikrofonun (sen) ve bilgisayarın sesi (görüşmedeki diğerleri) ayrı kaydedilir. Kayıt bitince
+        Whisper bu bilgisayarda yazıya döker, ses silinir; özet bağlı asistanla hazırlanır.</p>
+    </div>
+    <div id="live" class="hidden">
+      <div class="title" id="live-title"></div>
+      <div class="clock" id="clock">0:00</div>
+      <div class="meter">
+        <span>Sen</span><div class="bar"><i id="lvl-me"></i></div>
+        <span>Karşı taraf</span><div class="bar"><i id="lvl-others"></i></div>
+      </div>
+      <p class="dim" id="system"></p>
+      <button class="stop" id="stop">Durdur ve kaydet</button>
+    </div>
+    <div class="error" id="rec-error"></div>
+    <div class="note" id="rec-note"></div>
+  </section>
+
+  <section class="card" id="whisper-card" hidden>
+    <h2>Whisper modeli</h2>
+    <p id="whisper-text" class="dim"></p>
+    <button class="primary" id="whisper-download">İndir</button>
+  </section>
+
+  <section class="card">
+    <div class="row" style="justify-content: space-between"><h2>Toplantılar</h2><button class="link" id="refresh">Yenile</button></div>
+    <ul id="meetings"><li class="dim">Yükleniyor…</li></ul>
+    <div class="error" id="list-error"></div>
+  </section>
+
+  <section class="card hidden" id="review">
+    <div class="row" style="justify-content: space-between"><h2 id="review-title">İncele</h2><button class="link" id="review-close">Kapat</button></div>
+    <p class="dim">Toplantıdan çıkan kararlar, açık işler ve bilgiler. Kabul ettiklerin notlarına işlenir.</p>
+    <div id="review-items"></div>
+    <div class="error" id="review-error"></div>
+  </section>
+  <p class="dim" id="version"></p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const STATUS = { pending: 'Bekliyor', transcribing: 'Yazıya dökülüyor', running: 'Özetleniyor', raw: 'Özetsiz (asistan bağlı değil)',
+                 done: 'Hazır', failed: 'Hata' };
+const KIND = { decision: 'Karar', open_item: 'Açık iş', fact: 'Bilgi' };
+const ERRORS = { meeting_transcript_empty: 'Kayıtta konuşma duyulmadı ya da Whisper çalışamadı. Ses bir gün saklanır; "Yeniden dene" ile tekrar dökülür.',
+                 no_connected_assistant: 'Özet için Claude Code ya da Codex not klasörüne bağlı olmalı (carry setup).',
+                 whisper_not_installed: 'Whisper modeli kurulu değil.' };
+const explain = (e) => ERRORS[String(e).split(':')[0].trim()] || e;
+let root = null, polling = null, reviewPath = null;
+
+function api() { return window.pywebview.api; }
+function text(el, value) { el.textContent = value || ''; }
+function el(tag, attrs = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'text') node.textContent = v; else if (k === 'onclick') node.onclick = v; else node.setAttribute(k, v);
+  }
+  for (const c of children) node.append(c);
+  return node;
+}
+function clock(seconds) {
+  const s = Math.floor(seconds), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, r = s % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(r).padStart(2, '0');
+}
+function when(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString('tr-TR', { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+async function loadMeetings() {
+  const r = await api().call('meeting_list');
+  text($('list-error'), r.ok ? '' : r.error);
+  const list = $('meetings');
+  list.replaceChildren();
+  if (!r.ok) return;
+  root = r.result.root;
+  const meetings = r.result.meetings || [];
+  if (!meetings.length) list.append(el('li', { class: 'dim', text: 'Henüz toplantı yok.' }));
+  for (const m of meetings) {
+    const actions = el('div', { class: 'row' });
+    actions.append(el('button', { class: 'link', text: 'Notu aç', onclick: async () => {
+      const o = await api().open_note(root, m.path); text($('list-error'), o.ok ? '' : o.error); } }));
+    if (m.digest) actions.append(el('button', { class: 'link', text: 'İncele', onclick: () => openReview(m.digest, m.title) }));
+    if (m.status === 'failed' || m.status === 'raw')
+      actions.append(el('button', { class: 'link', text: m.status === 'failed' ? 'Yeniden dene' : 'Özetle', onclick: async () => {
+        const s = await api().call('meeting_summarize', { path: m.path });
+        text($('list-error'), s.ok ? '' : s.error); loadMeetings();
+      } }));
+    const head = el('div', { class: 'row' }, [el('span', { class: 'title', text: m.title }),
+      el('span', { class: 'badge ' + m.status, text: STATUS[m.status] || m.status })]);
+    const meta = el('div', { class: 'dim', text: when(m.started) + (m.minutes ? ' · ' + m.minutes + ' dk' : '') });
+    const item = el('li', { class: 'meeting' }, [head, meta, actions]);
+    if (m.error) item.append(el('div', { class: 'error', text: explain(m.error) }));
+    list.append(item);
+  }
+}
+
+async function loadWhisper() {
+  const r = await api().call('whisper_status');
+  if (!r.ok) return;
+  const w = r.result, job = w.download || {};
+  const ready = w.runtime && w.installed;
+  $('whisper-card').hidden = ready;
+  $('start').disabled = !ready;
+  if (ready) return;
+  const mb = Math.round(w.bytes / 1e6);
+  if (!w.runtime) {
+    text($('whisper-text'), 'Whisper bu kurulumda yok; kurulum rehberindeki komutla Carry\'yi yeniden kur.');
+    $('whisper-download').hidden = true;
+  } else if (job.state === 'running') {
+    const pct = job.total ? Math.floor(job.completed * 100 / job.total) : 0;
+    text($('whisper-text'), `İniyor: %${pct} (${mb} MB). Bitince kayıt açılır.`);
+    $('whisper-download').disabled = true;
+  } else {
+    text($('whisper-text'), `Toplantıları bu bilgisayarda yazıya dökmek için bir kez ${mb} MB indirilir.` +
+      (job.state === 'failed' ? ' Son indirme yarıda kaldı: ' + (job.error || '') : ''));
+    $('whisper-download').disabled = false;
+  }
+}
+
+async function loadUnsaved() {
+  const info = await api().info();
+  const box = $('unsaved');
+  box.replaceChildren();
+  $('unsaved-card').hidden = !info.unsaved.length;
+  for (const u of info.unsaved) {
+    box.append(el('div', { class: 'row' }, [
+      el('span', { text: (u.title || 'Adsız toplantı') + ' · ' + when(u.started) }),
+      el('button', { class: 'primary', text: 'Kaydet', onclick: async () => {
+        const r = await api().recover(u.name);
+        text($('rec-error'), r.ok ? '' : r.error);
+        loadUnsaved(); loadMeetings();
+      } })]));
+  }
+}
+
+function showLive(state) {
+  $('idle').classList.toggle('hidden', !!state);
+  $('live').classList.toggle('hidden', !state);
+  if (!state) return;
+  text($('live-title'), state.title || 'Toplantı');
+  text($('clock'), clock(state.seconds || 0));
+  $('lvl-me').style.width = Math.min(100, (state.levels?.me || 0) * 400) + '%';
+  $('lvl-others').style.width = Math.min(100, (state.levels?.others || 0) * 400) + '%';
+  text($('system'), state.system ? 'Görüşme sesi: ' + state.system : 'Görüşme sesi alınamıyor; yalnız mikrofon kaydediliyor.');
+  text($('rec-note'), (state.warnings || []).join('\n'));
+}
+
+async function poll() {
+  const r = await api().status();
+  if (!r.ok) return;
+  const s = r.result;
+  if (s.recording) { showLive(s); return; }
+  clearInterval(polling); polling = null;
+  showLive(null);
+  if (s.error) text($('rec-error'), 'Kayıt durdu: ' + s.error);
+}
+
+$('start').onclick = async () => {
+  text($('rec-error'), ''); text($('rec-note'), '');
+  $('start').disabled = true;
+  const r = await api().start($('title').value, $('language').value);
+  $('start').disabled = false;
+  if (!r.ok) { text($('rec-error'), r.error); return; }
+  showLive(r.result);
+  polling = setInterval(poll, 1000);
+};
+
+$('stop').onclick = async () => {
+  $('stop').disabled = true;
+  clearInterval(polling); polling = null;
+  const r = await api().stop();
+  $('stop').disabled = false;
+  showLive(null);
+  $('title').value = '';
+  if (!r.ok) { text($('rec-error'), r.error); loadUnsaved(); return; }
+  text($('rec-note'), 'Kaydedildi. Whisper yazıya döküyor; bu birkaç dakika sürebilir. Durum aşağıda.');
+  loadMeetings();
+};
+
+$('whisper-download').onclick = async () => {
+  const r = await api().call('whisper_download');
+  if (!r.ok) text($('whisper-text'), r.error);
+  loadWhisper();
+};
+
+$('refresh').onclick = () => { loadMeetings(); loadWhisper(); };
+
+async function checkUpdate() {
+  const r = await api().update_check();
+  if (!r.ok) return;
+  const u = r.result;
+  text($('version'), 'Carry ' + u.version + (u.commit ? ' · ' + u.commit : ''));
+  $('update-card').hidden = u.available !== true;
+}
+$('update').onclick = async () => {
+  $('update').disabled = true;
+  const r = await api().update_now();
+  if (!r.ok) { text($('update-error'), r.error); $('update').disabled = false; return; }
+  text($('update-error'), 'Carry kapanıyor, güncelleme kuruluyor…');
+};
+
+async function openReview(path, title) {
+  reviewPath = path;
+  text($('review-title'), 'İncele · ' + (title || ''));
+  $('review').classList.remove('hidden');
+  const r = await api().call('digest_items', { path });
+  text($('review-error'), r.ok ? '' : r.error);
+  const box = $('review-items');
+  box.replaceChildren();
+  if (!r.ok) return;
+  const waiting = r.result.items.filter((it) => it.decision === null);
+  if (!waiting.length) box.append(el('p', { class: 'dim', text: 'Bekleyen madde yok.' }));
+  for (const it of waiting) {
+    const decide = async (decision) => {
+      const d = await api().call('digest_decide', { path, item: it.id, decision });
+      text($('review-error'), d.ok ? '' : d.error);
+      openReview(path, title);
+    };
+    box.append(el('div', { class: 'item' }, [
+      el('div', {}, [el('span', { class: 'badge', text: KIND[it.kind] || it.tag || '' }), document.createTextNode(' ' + it.statement)]),
+      it.quote ? el('q', { text: '“' + it.quote + '”' }) : document.createTextNode(''),
+      el('div', { class: 'row' }, [
+        el('button', { class: 'primary', text: 'Kabul et', onclick: () => decide('accept') }),
+        el('button', { text: 'Reddet', onclick: () => decide('reject') }),
+        el('button', { class: 'link', text: 'Emin değilim', onclick: () => decide('pass') })])]));
+  }
+  $('review').scrollIntoView({ behavior: 'smooth' });
+}
+$('review-close').onclick = () => { $('review').classList.add('hidden'); reviewPath = null; };
+
+window.addEventListener('pywebviewready', async () => {
+  const info = await api().info();
+  if (!info.workspace) {
+    text($('rec-error'), 'Carry kurulumu bulunamadı. Önce komut isteminde "carry setup" çalıştır, sonra Carry\'yi yeniden aç.');
+    $('start').disabled = true;
+    return;
+  }
+  await Promise.all([loadMeetings(), loadWhisper(), loadUnsaved()]);
+  checkUpdate();
+  setInterval(checkUpdate, 6 * 3600 * 1000);
+  const s = await api().status();
+  if (s.ok && s.result.recording) { showLive(s.result); polling = setInterval(poll, 1000); }
+  setInterval(() => { if (!polling) { loadMeetings(); loadWhisper(); } }, 5000);
+});
+</script>
+</body>
+</html>

@@ -698,7 +698,14 @@ def cmd_app(args):
         return EXIT_OK
     if args.app_command == 'install':
         path = app_install.install(workspace=args.workspace)
-        _print(dict(app=str(path)), args.json, [f'Carry.app installed: {path}'])
+        _print(dict(app=str(path)), args.json, [f'Carry.app installed: {path}' if sys.platform != 'win32' else f'Carry installed in the Start menu: {path}'])
+        return EXIT_OK
+    if args.app_command == 'check':
+        from .winapp.doctor import check
+        return EXIT_FAILED if check(seconds=args.seconds, download=args.download) else EXIT_OK
+    if sys.platform == 'win32':
+        from .winapp import install as windows
+        windows.open_app(workspace=args.workspace)
         return EXIT_OK
     import subprocess
     path = app_install.DEFAULT_PATH
@@ -1041,11 +1048,14 @@ def build_parser():
     item.add_argument("--dry-run", action="store_true", help="show the file; send nothing (the only mode for now)")
     sh.set_defaults(func=cmd_share)
 
-    ap = sub.add_parser("app", help="macOS app to review and edit settings (built on this Mac against this install)")
+    ap = sub.add_parser("app", help="the Carry app: on macOS built on this Mac against this install; on Windows a Start menu shortcut")
     apsub = ap.add_subparsers(dest="app_command", required=True)
-    apsub.add_parser("install", help="build ~/Applications/Carry.app (needs Xcode Command Line Tools)")
+    apsub.add_parser("install", help="macOS: build ~/Applications/Carry.app (needs Xcode Command Line Tools); Windows: add Carry to the Start menu")
     apsub.add_parser("open")
     apsub.add_parser("remove")
+    chk = apsub.add_parser("check", help="Windows: test meeting recording (microphone, call audio, Whisper)")
+    chk.add_argument("--download", action="store_true", help="download the Whisper model first (874 MB, once)")
+    chk.add_argument("--seconds", type=int, default=20, help="how long to record")
     ap.set_defaults(func=cmd_app)
 
     setup = sub.add_parser("setup", help="guided setup in the terminal: workspace, vault, search, clients, index")

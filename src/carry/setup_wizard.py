@@ -458,8 +458,16 @@ def run(state_dir=None, assume_yes=False, vault_path=None, language=None, animat
     step(4, total, 'Carry uygulaması')
     if not app:
         say(paint('  Sonra istersen: carry app install', DIM))
+    elif sys.platform == 'win32':
+        from . import app_install
+        try:
+            path = app_install.install(workspace=ws.state_dir)
+            ok(f'Carry Başlat menüsüne eklendi: {path}')
+            say(paint('  Toplantı kaydını denemek için: carry app check --download', DIM))
+        except CarryError as exc:
+            warn(f'Carry penceresi kurulamadı ({exc}); sonra: carry app install')
     elif sys.platform != 'darwin':
-        say(paint('  Carry uygulaması şimdilik yalnızca macOS\'ta; burada komut satırı ve asistan üzerinden çalışır.', DIM))
+        say(paint('  Carry uygulaması şimdilik yalnızca macOS ve Windows\'ta; burada komut satırı ve asistan üzerinden çalışır.', DIM))
     else:
         from . import app_install
         if not app_install.swiftc():
